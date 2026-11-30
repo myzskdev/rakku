@@ -53,17 +53,26 @@ pub struct RunnerLiveStatus {
     pub job_state: JobState,
 }
 
-/// Collect live status, resource usage, and current GitHub job state for a runner.
+/// Collect live status, resource usage, and current job state for a runner (including disk usage).
 pub fn collect_runner_status(record: &RunnerRecord) -> RunnerLiveStatus {
+    collect_runner_status_with_disk(record, true)
+}
+
+/// Collect live status with optional recursive disk usage calculation (can be throttled in `monitor`).
+pub fn collect_runner_status_with_disk(
+    record: &RunnerRecord,
+    include_disk: bool,
+) -> RunnerLiveStatus {
     let svc = systemd::inspect_service(&record.service_name);
     let cpu_percent = svc.main_pid.and_then(read_pid_cpu_percent);
     let memory_bytes = svc
         .memory_bytes
         .or_else(|| svc.main_pid.and_then(read_pid_rss_bytes));
-    let disk_bytes = record
-        .install_dir
-        .exists()
-        .then(|| dir_size_bytes(&record.install_dir));
+    let disk_bytes = if include_disk && record.install_dir.exists() {
+        Some(dir_size_bytes(&record.install_dir))
+    } else {
+        None
+    };
 
     let job_state = if svc.active_state != "active" {
         JobState::Offline

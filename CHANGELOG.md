@@ -2,6 +2,15 @@
 
 All notable changes to **`rakku`** are documented here.
 
+## [0.3.1] - 2026-11-30
+
+### Fixed
+- Replace external `which` dependency in `command_exists` with native Rust `PATH` + standard Linux sbin/bin lookup (fixes minimal Rocky/Alma/RHEL 9 and Debian/Ubuntu VPSs without `which`).
+- Cache runner disk usage in `rakku monitor` (30s interval, or instant on `Space`) and skip disk walks during `upgrade`/`clean` busy checks.
+- Stage GitLab and Gitea runner binaries in a temp directory *before* stopping services during `rakku upgrade` so network drops never truncate runner binaries.
+- Clean up `.rakku.new` on permission/rename failures during `rakku update` with a clearer `sudo` hint.
+- Update stale `remove` and `doctor` CLI help strings for multi-provider and Podman support.
+
 ## [0.3.0] - 2026-11-27
 
 ### Added

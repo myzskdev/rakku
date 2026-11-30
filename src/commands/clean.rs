@@ -36,7 +36,7 @@ pub fn run(args: CleanArgs) -> Result<()> {
     for name in target_names {
         let rec = store.find(&name).unwrap();
         if !args.force {
-            let live = metrics::collect_runner_status(rec);
+            let live = metrics::collect_runner_status_with_disk(rec, false);
             if let JobState::Running(job) = live.job_state {
                 println!(
                     "  - `{name}` is currently busy running `{job}` (skipping; pass --force to clean anyway)"

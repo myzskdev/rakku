@@ -109,12 +109,43 @@ pub fn run_as_user(user: &str, cwd: &Path, program: &str, args: &[String]) -> Re
     Ok(output)
 }
 
+/// Check whether an executable exists on `PATH` (or standard Linux system dirs) without shelling out to `which`.
 pub fn command_exists(name: &str) -> bool {
-    Command::new("which")
-        .arg(name)
-        .output()
-        .map(|o| o.status.success())
-        .unwrap_or(false)
+    if name.is_empty() {
+        return false;
+    }
+    let candidate = Path::new(name);
+    if candidate.is_absolute() {
+        return candidate.is_file();
+    }
+
+    if let Some(path_var) = std::env::var_os("PATH") {
+        for dir in std::env::split_paths(&path_var) {
+            if dir.join(name).is_file() {
+                return true;
+            }
+            #[cfg(windows)]
+            if dir.join(format!("{name}.exe")).is_file() {
+                return true;
+            }
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    for fallback in [
+        "/usr/local/sbin",
+        "/usr/local/bin",
+        "/usr/sbin",
+        "/usr/bin",
+        "/sbin",
+        "/bin",
+    ] {
+        if Path::new(fallback).join(name).is_file() {
+            return true;
+        }
+    }
+
+    false
 }
 
 fn shell_escape(s: &str) -> String {

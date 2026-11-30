@@ -75,7 +75,7 @@ pub enum Commands {
     /// Restart a runner service
     Restart(RunnerTargetArgs),
 
-    /// Stop, deregister from GitHub, and remove a runner
+    /// Stop, deregister from its CI provider, and remove a runner
     Remove(RemoveArgs),
 
     /// Update rakku itself to the latest GitHub Release
@@ -88,7 +88,7 @@ pub enum Commands {
     /// Clean runner diagnostic logs and optional stale build workspaces to reclaim disk space
     Clean(CleanArgs),
 
-    /// Check host readiness (systemd, Linux tools, git, docker, GitHub API)
+    /// Check host readiness (systemd, Linux tools, git, docker/podman, network)
     Doctor,
 }
 

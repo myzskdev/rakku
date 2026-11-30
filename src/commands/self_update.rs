@@ -44,21 +44,31 @@ pub fn run(args: SelfUpdateArgs) -> Result<()> {
     let tmp_path = parent.join(format!(".{APP_NAME}.new"));
 
     println!("Downloading {}...", release.download_url);
-    gh.download_binary(&release, &tmp_path)?;
+    gh.download_binary(&release, &tmp_path).with_context(|| {
+        format!(
+            "failed to download update to {} (try running with `sudo`)",
+            tmp_path.display()
+        )
+    })?;
 
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
-        fs::set_permissions(&tmp_path, fs::Permissions::from_mode(0o755))
-            .with_context(|| format!("failed to chmod {}", tmp_path.display()))?;
+        if let Err(err) = fs::set_permissions(&tmp_path, fs::Permissions::from_mode(0o755)) {
+            let _ = fs::remove_file(&tmp_path);
+            return Err(err).with_context(|| format!("failed to chmod {}", tmp_path.display()));
+        }
     }
 
-    fs::rename(&tmp_path, &exe_path).with_context(|| {
-        format!(
-            "failed to replace {} (try running with `sudo`)",
-            exe_path.display()
-        )
-    })?;
+    if let Err(err) = fs::rename(&tmp_path, &exe_path) {
+        let _ = fs::remove_file(&tmp_path);
+        return Err(err).with_context(|| {
+            format!(
+                "failed to replace {} (try running with `sudo`)",
+                exe_path.display()
+            )
+        });
+    }
 
     println!(
         "Updated {APP_NAME} v{current_ver} -> v{} at {}",

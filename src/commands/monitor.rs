@@ -1,3 +1,4 @@
+use std::collections::HashMap;
 use std::io;
 use std::time::{Duration, Instant};
 
@@ -21,8 +22,12 @@ use crate::state::StateStore;
 use crate::system::metrics::{self, JobState, RunnerLiveStatus};
 use crate::system::systemd;
 
+const DISK_REFRESH_INTERVAL: Duration = Duration::from_secs(30);
+
 struct MonitorState {
     runners: Vec<RunnerLiveStatus>,
+    disk_cache: HashMap<String, Option<u64>>,
+    last_disk_refresh: Option<Instant>,
     table_state: TableState,
     logs: Vec<String>,
     show_logs: bool,
@@ -35,6 +40,8 @@ impl MonitorState {
     fn new(interval_ms: u64) -> Self {
         let mut st = Self {
             runners: Vec::new(),
+            disk_cache: HashMap::new(),
+            last_disk_refresh: None,
             table_state: TableState::default(),
             logs: Vec::new(),
             show_logs: true,
@@ -42,18 +49,36 @@ impl MonitorState {
             last_refresh: "-".into(),
             interval: Duration::from_millis(interval_ms.max(500)),
         };
-        st.refresh();
+        st.refresh(true);
         st
     }
 
-    fn refresh(&mut self) {
+    fn refresh(&mut self, force_disk: bool) {
+        let refresh_disk = force_disk
+            || self
+                .last_disk_refresh
+                .map(|t| t.elapsed() >= DISK_REFRESH_INTERVAL)
+                .unwrap_or(true);
+
         match StateStore::load_default() {
             Ok(store) => {
                 self.runners = store
                     .runners
                     .iter()
-                    .map(metrics::collect_runner_status)
+                    .map(|rec| {
+                        let mut live = metrics::collect_runner_status_with_disk(rec, refresh_disk);
+                        if refresh_disk {
+                            self.disk_cache.insert(rec.name.clone(), live.disk_bytes);
+                        } else if let Some(cached) = self.disk_cache.get(&rec.name) {
+                            live.disk_bytes = *cached;
+                        }
+                        live
+                    })
                     .collect();
+
+                if refresh_disk {
+                    self.last_disk_refresh = Some(Instant::now());
+                }
 
                 if self.runners.is_empty() {
                     self.table_state.select(None);
@@ -122,7 +147,7 @@ impl MonitorState {
         match systemd::control_service(&runner.service_name, action) {
             Ok(()) => {
                 self.status_message = Some(format!("{action} succeeded for `{}`", runner.name));
-                self.refresh();
+                self.refresh(false);
             }
             Err(err) => {
                 self.status_message = Some(format!(
@@ -179,7 +204,7 @@ fn run_event_loop(
                         app.refresh_selected_logs();
                     }
                     (KeyCode::Char(' '), _) => {
-                        app.refresh();
+                        app.refresh(true);
                         last_tick = Instant::now();
                     }
                     (KeyCode::Char('r'), _) => app.control_selected("restart"),
@@ -199,7 +224,7 @@ fn run_event_loop(
         }
 
         if last_tick.elapsed() >= app.interval {
-            app.refresh();
+            app.refresh(false);
             last_tick = Instant::now();
         }
     }

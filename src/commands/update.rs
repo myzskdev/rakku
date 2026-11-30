@@ -40,7 +40,7 @@ pub fn run(args: UpdateArgs) -> Result<()> {
     for name in target_names {
         let rec = store.find(&name).unwrap();
         if !args.force {
-            let live = metrics::collect_runner_status(rec);
+            let live = metrics::collect_runner_status_with_disk(rec, false);
             if let JobState::Running(job) = live.job_state {
                 println!(
                     "  - `{name}` is currently busy running `{job}` (skipping; pass --force to interrupt)"
@@ -121,76 +121,100 @@ pub fn run(args: UpdateArgs) -> Result<()> {
         }
     }
 
-    // 2. Upgrade GitLab Runners
-    for name in gl_targets {
-        let rec = store.find(&name).unwrap().clone();
-        println!("  - Upgrading `{name}` (gitlab)...");
-        if let Err(err) = systemd::control_service(&rec.service_name, "stop") {
-            eprintln!("    error stopping `{name}`: {err}");
-            failed.push(name);
-            continue;
-        }
-        let res = gitlab::download_binary(args.runner_version.as_deref(), &rec.install_dir)
-            .and_then(|ver| {
-                user::chown_recursive(&rec.install_dir, &rec.linux_user)?;
-                Ok(ver)
-            });
-        match res {
-            Ok(ver) => {
-                if let Err(err) = systemd::control_service(&rec.service_name, "start") {
-                    eprintln!("    error starting `{name}`: {err}");
-                    failed.push(name);
-                    continue;
-                }
-                if let Some(entry) = store.find_mut(&name) {
-                    entry.runner_version = ver;
-                    entry.updated_at = Some(Utc::now());
-                }
-                store.save_default()?;
-                println!("    `{name}` upgraded and restarted.");
+    // 2. Upgrade GitLab Runners (download once into temp dir before stopping any runner)
+    if !gl_targets.is_empty() {
+        let tmp_dir = std::env::temp_dir().join(format!("{APP_NAME}-gitlab-upgrade"));
+        let _ = fs::remove_dir_all(&tmp_dir);
+        println!("Downloading GitLab Runner binary once before stopping runners...");
+        let ver = gitlab::download_binary(args.runner_version.as_deref(), &tmp_dir)?;
+        let staged_bin = tmp_dir.join("gitlab-runner");
+
+        for name in gl_targets {
+            let rec = store.find(&name).unwrap().clone();
+            println!("  - Upgrading `{name}` (gitlab)...");
+            if let Err(err) = systemd::control_service(&rec.service_name, "stop") {
+                eprintln!("    error stopping `{name}`: {err}");
+                failed.push(name);
+                continue;
             }
-            Err(err) => {
+            let dest_bin = rec.install_dir.join("gitlab-runner");
+            let apply_res = fs::copy(&staged_bin, &dest_bin)
+                .map_err(anyhow::Error::from)
+                .and_then(|_| {
+                    #[cfg(unix)]
+                    {
+                        use std::os::unix::fs::PermissionsExt;
+                        fs::set_permissions(&dest_bin, fs::Permissions::from_mode(0o755))?;
+                    }
+                    user::chown_recursive(&rec.install_dir, &rec.linux_user)
+                });
+            if let Err(err) = apply_res {
                 eprintln!("    error upgrading `{name}`: {err}");
                 let _ = systemd::control_service(&rec.service_name, "start");
                 failed.push(name);
+                continue;
             }
+            if let Err(err) = systemd::control_service(&rec.service_name, "start") {
+                eprintln!("    error starting `{name}`: {err}");
+                failed.push(name);
+                continue;
+            }
+            if let Some(entry) = store.find_mut(&name) {
+                entry.runner_version = ver.clone();
+                entry.updated_at = Some(Utc::now());
+            }
+            store.save_default()?;
+            println!("    `{name}` upgraded and restarted.");
         }
+        let _ = fs::remove_dir_all(&tmp_dir);
     }
 
-    // 3. Upgrade Gitea act_runners
-    for name in gt_targets {
-        let rec = store.find(&name).unwrap().clone();
-        println!("  - Upgrading `{name}` (gitea)...");
-        if let Err(err) = systemd::control_service(&rec.service_name, "stop") {
-            eprintln!("    error stopping `{name}`: {err}");
-            failed.push(name);
-            continue;
-        }
-        let res = gitea::download_binary(args.runner_version.as_deref(), &rec.install_dir)
-            .and_then(|ver| {
-                user::chown_recursive(&rec.install_dir, &rec.linux_user)?;
-                Ok(ver)
-            });
-        match res {
-            Ok(ver) => {
-                if let Err(err) = systemd::control_service(&rec.service_name, "start") {
-                    eprintln!("    error starting `{name}`: {err}");
-                    failed.push(name);
-                    continue;
-                }
-                if let Some(entry) = store.find_mut(&name) {
-                    entry.runner_version = ver;
-                    entry.updated_at = Some(Utc::now());
-                }
-                store.save_default()?;
-                println!("    `{name}` upgraded and restarted.");
+    // 3. Upgrade Gitea runners (download & SHA-256 verify once into temp dir before stopping)
+    if !gt_targets.is_empty() {
+        let tmp_dir = std::env::temp_dir().join(format!("{APP_NAME}-gitea-upgrade"));
+        let _ = fs::remove_dir_all(&tmp_dir);
+        println!("Downloading and verifying Gitea runner binary once before stopping runners...");
+        let ver = gitea::download_binary(args.runner_version.as_deref(), &tmp_dir)?;
+        let staged_bin = tmp_dir.join("act_runner");
+
+        for name in gt_targets {
+            let rec = store.find(&name).unwrap().clone();
+            println!("  - Upgrading `{name}` (gitea)...");
+            if let Err(err) = systemd::control_service(&rec.service_name, "stop") {
+                eprintln!("    error stopping `{name}`: {err}");
+                failed.push(name);
+                continue;
             }
-            Err(err) => {
+            let dest_bin = rec.install_dir.join("act_runner");
+            let apply_res = fs::copy(&staged_bin, &dest_bin)
+                .map_err(anyhow::Error::from)
+                .and_then(|_| {
+                    #[cfg(unix)]
+                    {
+                        use std::os::unix::fs::PermissionsExt;
+                        fs::set_permissions(&dest_bin, fs::Permissions::from_mode(0o755))?;
+                    }
+                    user::chown_recursive(&rec.install_dir, &rec.linux_user)
+                });
+            if let Err(err) = apply_res {
                 eprintln!("    error upgrading `{name}`: {err}");
                 let _ = systemd::control_service(&rec.service_name, "start");
                 failed.push(name);
+                continue;
             }
+            if let Err(err) = systemd::control_service(&rec.service_name, "start") {
+                eprintln!("    error starting `{name}`: {err}");
+                failed.push(name);
+                continue;
+            }
+            if let Some(entry) = store.find_mut(&name) {
+                entry.runner_version = ver.clone();
+                entry.updated_at = Some(Utc::now());
+            }
+            store.save_default()?;
+            println!("    `{name}` upgraded and restarted.");
         }
+        let _ = fs::remove_dir_all(&tmp_dir);
     }
 
     if !failed.is_empty() {
