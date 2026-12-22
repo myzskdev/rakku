@@ -168,6 +168,12 @@ sudo rakku install \
 
 *\*Running `rakku monitor` without `sudo` works for read-only monitoring; run with `sudo` to use `r` (restart) and `s` (start/stop) hotkeys.*
 
+### Update notice
+
+`rakku list` and `rakku status` add one line when a newer `rakku` release exists. They ask GitHub at most once a day, wait no longer than 2 seconds, and never install anything. The notice is skipped with `--json` and when output is not a terminal. It covers `rakku` itself, not your runners.
+
+To turn it off, set `RAKKU_NO_UPDATE_CHECK=1`. `sudo` usually drops that variable, so to turn it off for every user run `sudo touch /var/lib/rakku/no-update-check`.
+
 ---
 
 ## Linux Filesystem Layout
@@ -177,6 +183,7 @@ sudo rakku install \
 | `/usr/local/bin/rakku` *(symlinked at `/usr/bin/rakku`)* | `rakku` CLI binary |
 | `/var/lib/rakku/state.json` | Local registry of the runners installed by `rakku` |
 | `/var/lib/rakku/adopted.json` | Local registry of adopted runners |
+| `/var/lib/rakku/update-check.json` *(`~/.cache/rakku/` without `sudo`)* | When `rakku` last looked for a new release |
 | `/opt/rakku/runners/<name>/` | Individual runner installation directories |
 | `/etc/systemd/system/rakku-<name>.service` | Managed `systemd` unit files |
 

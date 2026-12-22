@@ -4,6 +4,7 @@ mod config;
 mod providers;
 mod state;
 mod system;
+mod update_check;
 
 use anyhow::Result;
 use clap::Parser;
@@ -16,9 +17,17 @@ fn main() -> Result<()> {
     match cli.command {
         Commands::Install(args) => commands::install::run(*args),
         Commands::Adopt(args) => commands::adopt::run(args),
-        Commands::List(args) => commands::list::run(args),
+        // Not after `--json`, which scripts parse.
+        Commands::List(args) => {
+            let json = args.json;
+            commands::list::run(args)?;
+            if !json {
+                update_check::notify();
+            }
+            Ok(())
+        }
         Commands::Monitor(args) => commands::monitor::run(args),
-        Commands::Status(args) => commands::status::run(args),
+        Commands::Status(args) => commands::status::run(args).map(|()| update_check::notify()),
         Commands::Logs(args) => commands::logs::run(args),
         Commands::Start(args) => commands::control::run(args, "start"),
         Commands::Stop(args) => commands::control::run(args, "stop"),

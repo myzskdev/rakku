@@ -6,6 +6,7 @@ All notable changes to **`rakku`** are documented here.
 
 ### Added
 - `rakku adopt` tracks GitHub Actions, GitLab Runner and Gitea runners that were installed without `rakku`, without re-registering or restarting them. Adopted runners are skipped by `upgrade` and `clean`, and `remove` only stops tracking them.
+- `rakku list` and `rakku status` say when a newer `rakku` release exists, checking at most once a day. Turn it off with `RAKKU_NO_UPDATE_CHECK=1` or by creating `/var/lib/rakku/no-update-check`.
 
 ### Fixed
 - `rakku list` columns line up again: the provider name now honors its column width.
