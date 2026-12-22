@@ -268,6 +268,7 @@ mod tests {
             env_file: Some(PathBuf::from("/etc/rakku/vps-01.env")),
             installed_at: Utc::now(),
             updated_at: None,
+            adopted: false,
         };
         let unit = render_unit_file(&rec);
         assert!(unit.contains("User=rakku"));

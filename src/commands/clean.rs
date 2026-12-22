@@ -35,6 +35,10 @@ pub fn run(args: CleanArgs) -> Result<()> {
         let Some(rec) = store.find(&name) else {
             continue;
         };
+        if !rec.owns_files() {
+            println!("  - `{name}` was adopted; rakku does not clean it (skipping)");
+            continue;
+        }
         if !args.force {
             let live = metrics::collect_runner_status_with_disk(rec, false);
             if let JobState::Running(job) = live.job_state {

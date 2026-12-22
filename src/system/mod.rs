@@ -1,3 +1,4 @@
+pub mod discovery;
 pub mod metrics;
 pub mod preflight;
 pub mod systemd;

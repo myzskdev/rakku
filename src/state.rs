@@ -94,6 +94,22 @@ pub struct RunnerRecord {
     pub env_file: Option<PathBuf>,
     pub installed_at: DateTime<Utc>,
     pub updated_at: Option<DateTime<Utc>>,
+    /// Set up outside rakku and only tracked: its service and files are not rakku's to change.
+    #[serde(default)]
+    pub adopted: bool,
+}
+
+impl RunnerRecord {
+    /// Whether rakku created this runner and may modify or delete its service and files.
+    pub fn owns_files(&self) -> bool {
+        !self.adopted
+    }
+
+    /// Whether walking `install_dir` is safe. An adopted GitLab or Gitea service may run from
+    /// `/` or a shared folder; a GitHub runner is only detected inside its own folder.
+    pub fn measurable_disk(&self) -> bool {
+        self.owns_files() || self.provider == ProviderKind::Github
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -120,7 +136,15 @@ impl StateStore {
         self.save_to(&config::state_file_path())
     }
 
+    /// Load `path` plus the adopted runners kept beside it.
     pub fn load_from(path: &Path) -> Result<Self> {
+        let mut store = Self::read_file(path)?;
+        let adopted = Self::read_file(&adopted_path(path))?;
+        store.runners.extend(adopted.runners);
+        Ok(store)
+    }
+
+    fn read_file(path: &Path) -> Result<Self> {
         if !path.exists() {
             return Ok(Self::default());
         }
@@ -131,13 +155,28 @@ impl StateStore {
         Ok(store)
     }
 
+    /// Adopted runners go in a separate file: rakku 0.3.1 and older ignore the `adopted`
+    /// field, so after a downgrade they would delete whatever they found in `state.json`.
     pub fn save_to(&self, path: &Path) -> Result<()> {
+        let (owned, adopted): (Vec<_>, Vec<_>) =
+            self.runners.iter().cloned().partition(|r| r.owns_files());
+        let adopted_file = adopted_path(path);
+        if !adopted.is_empty() || adopted_file.exists() {
+            self.write_file(&adopted_file, adopted)?;
+        }
+        self.write_file(path, owned)
+    }
+
+    fn write_file(&self, path: &Path, runners: Vec<RunnerRecord>) -> Result<()> {
         if let Some(parent) = path.parent() {
             fs::create_dir_all(parent).with_context(|| {
                 format!("failed to create state directory {}", parent.display())
             })?;
         }
-        let payload = serde_json::to_string_pretty(self)?;
+        let payload = serde_json::to_string_pretty(&Self {
+            schema_version: self.schema_version,
+            runners,
+        })?;
         let tmp_path = path.with_extension("json.tmp");
         fs::write(&tmp_path, payload)
             .with_context(|| format!("failed to write temporary state {}", tmp_path.display()))?;
@@ -168,6 +207,10 @@ impl StateStore {
     }
 }
 
+fn adopted_path(state_path: &Path) -> PathBuf {
+    state_path.with_file_name("adopted.json")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -195,6 +238,31 @@ mod tests {
             env_file: None,
             installed_at: Utc::now(),
             updated_at: None,
+            adopted: false,
+        }
+    }
+
+    #[test]
+    fn legacy_records_are_not_adopted() {
+        let mut json = serde_json::to_value(sample_record("a")).unwrap();
+        json.as_object_mut().unwrap().remove("adopted");
+        let rec: RunnerRecord = serde_json::from_value(json).unwrap();
+        assert!(!rec.adopted && rec.owns_files());
+    }
+
+    #[test]
+    fn only_adopted_github_runners_are_measured() {
+        let mut rec = sample_record("a");
+        rec.adopted = true;
+        rec.install_dir = PathBuf::from("/srv/runner");
+        assert!(!rec.owns_files());
+        for (provider, expected) in [
+            (ProviderKind::Github, true),
+            (ProviderKind::Gitlab, false),
+            (ProviderKind::Gitea, false),
+        ] {
+            rec.provider = provider;
+            assert_eq!(rec.measurable_disk(), expected);
         }
     }
 
@@ -259,5 +327,30 @@ mod tests {
         assert_eq!(store.runners.len(), 1);
         assert_eq!(store.runners[0].provider, ProviderKind::Github);
         assert_eq!(store.runners[0].container_runtime, ContainerRuntime::None);
+    }
+
+    #[test]
+    fn adopted_records_are_hidden_from_older_versions() {
+        let dir = tempdir().unwrap();
+        let path = dir.path().join("state.json");
+        let mut adopted = sample_record("theirs");
+        adopted.adopted = true;
+        let mut store = StateStore::default();
+        store.upsert(sample_record("ours"));
+        store.upsert(adopted);
+        store.save_to(&path).unwrap();
+
+        // rakku 0.3.1 reads only state.json and would treat every record there as its own.
+        assert!(!fs::read_to_string(&path).unwrap().contains("theirs"));
+        let mut reloaded = StateStore::load_from(&path).unwrap();
+        assert!(!reloaded.find("theirs").unwrap().owns_files());
+        assert_eq!(reloaded.runners.len(), 2);
+
+        reloaded.remove("theirs");
+        reloaded.save_to(&path).unwrap();
+        assert!(StateStore::load_from(&path)
+            .unwrap()
+            .find("theirs")
+            .is_none());
     }
 }

@@ -68,7 +68,7 @@ pub fn collect_runner_status_with_disk(
     let memory_bytes = svc
         .memory_bytes
         .or_else(|| svc.main_pid.and_then(read_pid_rss_bytes));
-    let disk_bytes = if include_disk && record.install_dir.exists() {
+    let disk_bytes = if include_disk && record.measurable_disk() && record.install_dir.exists() {
         Some(dir_size_bytes(&record.install_dir))
     } else {
         None

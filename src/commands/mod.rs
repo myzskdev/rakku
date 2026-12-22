@@ -1,3 +1,4 @@
+pub mod adopt;
 pub mod clean;
 pub mod control;
 pub mod doctor;

@@ -15,6 +15,7 @@ fn main() -> Result<()> {
 
     match cli.command {
         Commands::Install(args) => commands::install::run(*args),
+        Commands::Adopt(args) => commands::adopt::run(args),
         Commands::List(args) => commands::list::run(args),
         Commands::Monitor(args) => commands::monitor::run(args),
         Commands::Status(args) => commands::status::run(args),

@@ -54,6 +54,9 @@ pub enum Commands {
     #[command(aliases = ["init", "setup", "add"])]
     Install(Box<InstallArgs>),
 
+    /// Track runners already installed on this host, without changing them
+    Adopt(AdoptArgs),
+
     /// List all locally managed runners and their live status
     List(ListArgs),
 
@@ -75,7 +78,7 @@ pub enum Commands {
     /// Restart a runner service
     Restart(RunnerTargetArgs),
 
-    /// Stop, deregister from its CI provider, and remove a runner
+    /// Stop, deregister and remove a runner (adopted runners are only forgotten)
     Remove(RemoveArgs),
 
     /// Update rakku itself to the latest GitHub Release
@@ -189,6 +192,16 @@ pub struct InstallArgs {
     /// Skip interactive prompts and fail if required arguments are missing
     #[arg(long)]
     pub non_interactive: bool,
+}
+
+#[derive(Debug, Args)]
+pub struct AdoptArgs {
+    /// Service names to adopt (e.g. gitlab-runner.service); prompts when omitted
+    pub units: Vec<String>,
+
+    /// Adopt every runner found
+    #[arg(long, conflicts_with = "units")]
+    pub all: bool,
 }
 
 #[derive(Debug, Args)]

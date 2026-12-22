@@ -117,8 +117,23 @@ pub fn run(args: InstallArgs) -> Result<()> {
             .interact_text()?,
     };
 
+    if store.find(&name).is_some_and(|r| !r.owns_files()) {
+        bail!("runner `{name}` was adopted; run `{APP_NAME} remove {name}` first");
+    }
     if store.find(&name).is_some() && !args.replace {
         bail!("a runner named `{name}` is already managed locally; pass --replace to overwrite it");
+    }
+
+    // Checked before anything is installed or changed.
+    let install_dir = config::runner_install_dir(Some(&args.install_root), &name);
+    let service_name = config::systemd_service_name(&name);
+    if let Some(other) = adopted_conflict(&store, &service_name, &install_dir) {
+        bail!(
+            "this install would overwrite adopted runner `{}` ({}, {}); choose another --name or --install-root",
+            other.name,
+            other.service_name,
+            other.install_dir.display()
+        );
     }
 
     let (pat, token) = resolve_auth(provider, args.pat, args.token, args.non_interactive)?;
@@ -189,8 +204,6 @@ pub fn run(args: InstallArgs) -> Result<()> {
 
     let sudo_access = args.sudo;
     let docker_access = runtime == ContainerRuntime::Docker;
-    let install_dir = config::runner_install_dir(Some(&args.install_root), &name);
-    let service_name = config::systemd_service_name(&name);
     let dir_existed_before = install_dir.exists();
 
     println!("[1/6] Ensuring Linux user `{linux_user}` and permissions (runtime: {runtime})...");
@@ -271,6 +284,7 @@ pub fn run(args: InstallArgs) -> Result<()> {
         env_file: args.env_file.map(PathBuf::from),
         installed_at: Utc::now(),
         updated_at: None,
+        adopted: false,
     };
 
     println!("[5/6] Installing and starting systemd service `{service_name}`...");
@@ -293,6 +307,23 @@ pub fn run(args: InstallArgs) -> Result<()> {
     println!("  {APP_NAME} status {name}");
     println!("  {APP_NAME} logs {name} -f");
     Ok(())
+}
+
+/// The adopted runner whose service or folder a new install would overwrite, if any.
+fn adopted_conflict<'a>(
+    store: &'a StateStore,
+    service_name: &str,
+    install_dir: &Path,
+) -> Option<&'a RunnerRecord> {
+    let real = |p: &Path| fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
+    let new = real(install_dir);
+    store.runners.iter().filter(|r| !r.owns_files()).find(|r| {
+        let theirs = real(&r.install_dir);
+        r.service_name == service_name
+            || theirs.starts_with(&new)
+            // Only a GitHub runner's folder is known to be its own; see `measurable_disk`.
+            || (r.measurable_disk() && new.starts_with(&theirs))
+    })
 }
 
 fn resolve_target(
@@ -705,5 +736,58 @@ mod tests {
             kept.exists(),
             "disarmed RollbackGuard should preserve tracked directory"
         );
+    }
+
+    #[test]
+    fn install_never_overlaps_an_adopted_runner() {
+        let mut store = StateStore::default();
+        store.upsert(adopted(
+            "vps-01",
+            ProviderKind::Github,
+            "/home/ci/actions-runner",
+            "a.service",
+        ));
+        store.upsert(adopted(
+            "g",
+            ProviderKind::Gitea,
+            "/opt",
+            "rakku-foo.service",
+        ));
+        let hit = |service: &str, dir: &str| {
+            adopted_conflict(&store, service, Path::new(dir)).map(|r| r.name.clone())
+        };
+        let vps = Some("vps-01".to_string());
+        assert_eq!(hit("x.service", "/home/ci/actions-runner"), vps);
+        assert_eq!(hit("x.service", "/home/ci"), vps);
+        assert_eq!(hit("x.service", "/home/ci/actions-runner/sub"), vps);
+        assert_eq!(hit("rakku-foo.service", "/srv/new"), Some("g".to_string()));
+        // A Gitea working directory is not the runner's own folder.
+        assert_eq!(hit("x.service", "/opt/rakku/runners/new"), None);
+    }
+
+    fn adopted(name: &str, provider: ProviderKind, dir: &str, service: &str) -> RunnerRecord {
+        RunnerRecord {
+            name: name.into(),
+            provider,
+            url: "unknown".into(),
+            scope: RunnerScope::Instance,
+            labels: Vec::new(),
+            runner_group: None,
+            linux_user: "ci".into(),
+            container_runtime: ContainerRuntime::None,
+            docker_access: false,
+            sudo_access: false,
+            install_dir: dir.into(),
+            service_name: service.into(),
+            runner_version: "unknown".into(),
+            ephemeral: false,
+            memory_limit: None,
+            cpu_quota: None,
+            env_vars: Vec::new(),
+            env_file: None,
+            installed_at: Utc::now(),
+            updated_at: None,
+            adopted: true,
+        }
     }
 }
