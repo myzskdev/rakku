@@ -18,11 +18,12 @@ pub enum ProviderKind {
 
 impl std::fmt::Display for ProviderKind {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            ProviderKind::Github => write!(f, "github"),
-            ProviderKind::Gitlab => write!(f, "gitlab"),
-            ProviderKind::Gitea => write!(f, "gitea"),
-        }
+        // `pad`, not `write!`, so column widths such as `{:<8}` apply.
+        f.pad(match self {
+            ProviderKind::Github => "github",
+            ProviderKind::Gitlab => "gitlab",
+            ProviderKind::Gitea => "gitea",
+        })
     }
 }
 
@@ -214,6 +215,12 @@ fn adopted_path(state_path: &Path) -> PathBuf {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn provider_names_honor_column_width() {
+        assert_eq!(format!("{:<8}|", ProviderKind::Github), "github  |");
+        assert_eq!(format!("{:<8}|", ProviderKind::Gitea), "gitea   |");
+    }
     use tempfile::tempdir;
 
     fn sample_record(name: &str) -> RunnerRecord {
