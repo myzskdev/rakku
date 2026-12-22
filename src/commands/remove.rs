@@ -4,7 +4,7 @@ use anyhow::{anyhow, bail, Result};
 use dialoguer::{Confirm, Password};
 
 use crate::cli::RemoveArgs;
-use crate::github::{GitHubClient, GitHubTarget};
+use crate::providers::github::{GitHubClient, GitHubTarget};
 use crate::providers::gitlab;
 use crate::state::{ProviderKind, RunnerRecord, StateStore};
 use crate::system::{self, systemd};
@@ -17,6 +17,29 @@ pub fn run(args: RemoveArgs) -> Result<()> {
         .find(&args.name)
         .cloned()
         .ok_or_else(|| anyhow!("runner `{}` is not managed locally", args.name))?;
+
+    if !rec.owns_files() {
+        let prompt = format!(
+            "Stop tracking adopted runner `{}`? Its service and files are left as they are.",
+            rec.name
+        );
+        if !args.yes
+            && !Confirm::new()
+                .with_prompt(prompt)
+                .default(false)
+                .interact()?
+        {
+            println!("Aborted.");
+            return Ok(());
+        }
+        forget_if_adopted(&mut store, &rec.name);
+        store.save_default()?;
+        println!(
+            "Runner `{}` is no longer tracked; `{}` was left untouched.",
+            rec.name, rec.service_name
+        );
+        return Ok(());
+    }
 
     if !args.yes {
         let confirmed = Confirm::new()
@@ -68,6 +91,15 @@ pub fn run(args: RemoveArgs) -> Result<()> {
 
     println!("Runner `{}` removed cleanly.", rec.name);
     Ok(())
+}
+
+/// Drop an adopted runner's record. Returns `false` for rakku-installed runners, which need
+/// the full removal path.
+fn forget_if_adopted(store: &mut StateStore, name: &str) -> bool {
+    if store.find(name).is_none_or(|r| r.owns_files()) {
+        return false;
+    }
+    store.remove(name).is_some()
 }
 
 fn deregister_runner(
@@ -128,4 +160,54 @@ fn deregister_github(
     let args = vec!["remove".to_string(), "--token".to_string(), remove_token];
     system::run_as_user(&rec.linux_user, &rec.install_dir, script_str, &args)?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::path::Path;
+
+    use crate::state::RunnerScope;
+
+    fn record(name: &str, dir: &Path) -> RunnerRecord {
+        RunnerRecord {
+            name: name.into(),
+            provider: ProviderKind::Gitea,
+            url: "https://gitea.example.com".into(),
+            scope: RunnerScope::Instance,
+            labels: Vec::new(),
+            runner_group: None,
+            linux_user: "act".into(),
+            container_runtime: Default::default(),
+            docker_access: false,
+            sudo_access: false,
+            install_dir: dir.to_path_buf(),
+            service_name: "act.service".into(),
+            runner_version: "unknown".into(),
+            ephemeral: false,
+            memory_limit: None,
+            cpu_quota: None,
+            env_vars: Vec::new(),
+            env_file: None,
+            installed_at: chrono::Utc::now(),
+            updated_at: None,
+            adopted: false,
+        }
+    }
+
+    #[test]
+    fn forgetting_an_adopted_runner_leaves_its_files() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut rec = record("a", dir.path());
+        let mut store = StateStore::default();
+        store.upsert(rec.clone());
+        assert!(
+            !forget_if_adopted(&mut store, "a"),
+            "rakku-installed runners take the full removal path"
+        );
+        rec.adopted = true;
+        store.upsert(rec);
+        assert!(forget_if_adopted(&mut store, "a"));
+        assert!(store.find("a").is_none() && dir.path().exists());
+    }
 }

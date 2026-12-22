@@ -1,3 +1,4 @@
+pub mod adopt;
 pub mod clean;
 pub mod control;
 pub mod doctor;
@@ -8,4 +9,4 @@ pub mod monitor;
 pub mod remove;
 pub mod self_update;
 pub mod status;
-pub mod update;
+pub mod upgrade;

@@ -11,15 +11,13 @@ use crate::system::{self, user};
 pub fn run(args: CleanArgs) -> Result<()> {
     system::require_linux_root()?;
 
-    if !args.all && args.name.is_none() {
-        bail!("specify a runner name or pass --all to clean every managed runner");
-    }
-
     let store = StateStore::load_default()?;
     let target_names: Vec<String> = if args.all {
         store.runners.iter().map(|r| r.name.clone()).collect()
     } else {
-        let name = args.name.unwrap();
+        let Some(name) = args.name else {
+            bail!("specify a runner name or pass --all to clean every managed runner");
+        };
         if store.find(&name).is_none() {
             return Err(anyhow!("runner `{name}` is not managed locally"));
         }
@@ -34,7 +32,13 @@ pub fn run(args: CleanArgs) -> Result<()> {
     let mut total_reclaimed: u64 = 0;
 
     for name in target_names {
-        let rec = store.find(&name).unwrap();
+        let Some(rec) = store.find(&name) else {
+            continue;
+        };
+        if !rec.owns_files() {
+            println!("  - `{name}` was adopted; rakku does not clean it (skipping)");
+            continue;
+        }
         if !args.force {
             let live = metrics::collect_runner_status_with_disk(rec, false);
             if let JobState::Running(job) = live.job_state {

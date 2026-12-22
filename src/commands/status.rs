@@ -14,6 +14,9 @@ pub fn run(args: RunnerTargetArgs) -> Result<()> {
     let logs = systemd::read_recent_logs(&rec.service_name, 15);
 
     println!("Runner:        {} ({})", rec.name, rec.provider);
+    if !rec.owns_files() {
+        println!("Managed:       adopted (tracked only)");
+    }
     println!("Target URL:    {} ({})", rec.url, rec.scope);
     println!(
         "Service:       {} ({} / {})",

@@ -1,13 +1,11 @@
-use std::fs::{self, File};
-use std::io::{Read, Write};
 use std::path::Path;
 
 use anyhow::{anyhow, bail, Context, Result};
 use serde::Deserialize;
-use sha2::{Digest, Sha256};
 
-use crate::config::APP_NAME;
-use crate::github::extract_sha256_from_release_body;
+use crate::providers::{
+    extract_sha256_from_release_body, http_agent, set_executable, stream_response_to_file,
+};
 use crate::state::RunnerRecord;
 use crate::system;
 use crate::system::metrics::JobState;
@@ -56,9 +54,7 @@ pub fn resolve_release(requested_version: Option<&str>, arch: &str) -> Result<Gi
         None => "https://gitea.com/api/v1/repos/gitea/runner/releases/latest".to_string(),
     };
 
-    let agent = ureq::AgentBuilder::new()
-        .user_agent(&format!("{APP_NAME}/{}", env!("CARGO_PKG_VERSION")))
-        .build();
+    let agent = http_agent();
 
     let rel: GiteaRelease = agent
         .get(&api_url)
@@ -107,67 +103,24 @@ pub fn download_binary(requested_version: Option<&str>, dest_dir: &Path) -> Resu
     let arch = current_arch()?;
     let release = resolve_release(requested_version, arch)?;
 
-    fs::create_dir_all(dest_dir)
-        .with_context(|| format!("failed to create runner directory {}", dest_dir.display()))?;
-
     let bin_path = dest_dir.join("act_runner");
-    let agent = ureq::AgentBuilder::new()
-        .user_agent(&format!("{APP_NAME}/{}", env!("CARGO_PKG_VERSION")))
-        .build();
+    let resp = http_agent()
+        .get(&release.download_url)
+        .call()
+        .map_err(|e| {
+            anyhow!(
+                "failed to download Gitea runner from {}: {e}",
+                release.download_url
+            )
+        })?;
 
-    let resp = agent.get(&release.download_url).call().map_err(|e| {
-        anyhow!(
-            "failed to download Gitea runner from {}: {e}",
-            release.download_url
-        )
-    })?;
-
-    let total_bytes = resp
-        .header("Content-Length")
-        .and_then(|v| v.parse::<u64>().ok());
-    let mut reader = resp.into_reader();
-    let mut out = File::create(&bin_path)
-        .with_context(|| format!("failed to create {}", bin_path.display()))?;
-    let mut hasher = Sha256::new();
-    let mut buf = [0u8; 64 * 1024];
-    let mut downloaded: u64 = 0;
-    let mut last_print = std::time::Instant::now();
-    loop {
-        let n = reader.read(&mut buf)?;
-        if n == 0 {
-            break;
-        }
-        out.write_all(&buf[..n])?;
-        hasher.update(&buf[..n]);
-        downloaded += n as u64;
-        if last_print.elapsed() >= std::time::Duration::from_millis(200) {
-            crate::github::print_download_progress(downloaded, total_bytes);
-            last_print = std::time::Instant::now();
-        }
-    }
-    crate::github::print_download_progress(downloaded, total_bytes);
-    println!();
-    out.flush()?;
-    drop(out);
-
-    let actual_sha = format!("{:x}", hasher.finalize());
-    if let Some(expected) = &release.expected_sha256 {
-        if !actual_sha.eq_ignore_ascii_case(expected) {
-            let _ = fs::remove_file(&bin_path);
-            bail!(
-                "SHA-256 mismatch for {}: expected {}, got {}",
-                release.asset_name,
-                expected,
-                actual_sha
-            );
-        }
-    }
-
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        fs::set_permissions(&bin_path, fs::Permissions::from_mode(0o755))?;
-    }
+    stream_response_to_file(
+        resp,
+        &bin_path,
+        release.expected_sha256.as_deref(),
+        &release.asset_name,
+    )?;
+    set_executable(&bin_path)?;
 
     Ok(release.version)
 }
