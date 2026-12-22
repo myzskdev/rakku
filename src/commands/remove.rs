@@ -4,7 +4,7 @@ use anyhow::{anyhow, bail, Result};
 use dialoguer::{Confirm, Password};
 
 use crate::cli::RemoveArgs;
-use crate::github::{GitHubClient, GitHubTarget};
+use crate::providers::github::{GitHubClient, GitHubTarget};
 use crate::providers::gitlab;
 use crate::state::{ProviderKind, RunnerRecord, StateStore};
 use crate::system::{self, systemd};

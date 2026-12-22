@@ -4,7 +4,7 @@ use anyhow::{bail, Context, Result};
 
 use crate::cli::SelfUpdateArgs;
 use crate::config::{APP_NAME, APP_REPO};
-use crate::github::GitHubClient;
+use crate::providers::github::GitHubClient;
 
 pub fn run(args: SelfUpdateArgs) -> Result<()> {
     let repo = args.repo.unwrap_or_else(|| APP_REPO.to_string());

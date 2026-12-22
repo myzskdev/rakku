@@ -2,7 +2,7 @@ use std::path::Path;
 
 use anyhow::{bail, Context, Result};
 
-use crate::github::GitHubClient;
+use crate::providers::github::GitHubClient;
 use crate::system::{self, command_exists, run_checked};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

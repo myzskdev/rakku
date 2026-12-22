@@ -8,4 +8,4 @@ pub mod monitor;
 pub mod remove;
 pub mod self_update;
 pub mod status;
-pub mod update;
+pub mod upgrade;

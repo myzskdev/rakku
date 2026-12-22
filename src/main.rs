@@ -1,7 +1,6 @@
 mod cli;
 mod commands;
 mod config;
-mod github;
 mod providers;
 mod state;
 mod system;
@@ -25,7 +24,7 @@ fn main() -> Result<()> {
         Commands::Restart(args) => commands::control::run(args, "restart"),
         Commands::Remove(args) => commands::remove::run(args),
         Commands::Update(args) => commands::self_update::run(args),
-        Commands::Upgrade(args) => commands::update::run(args),
+        Commands::Upgrade(args) => commands::upgrade::run(args),
         Commands::Clean(args) => commands::clean::run(args),
         Commands::Doctor => commands::doctor::run(),
     }

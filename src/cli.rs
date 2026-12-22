@@ -3,7 +3,7 @@ use clap::{Args, Parser, Subcommand, ValueEnum};
 use crate::config::{APP_NAME, DEFAULT_INSTALL_ROOT, DEFAULT_RUNNER_USER};
 use crate::state::{ContainerRuntime, ProviderKind};
 
-#[derive(Debug, Clone, Copy, ValueEnum)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
 pub enum ProviderArg {
     Github,
     Gitlab,
@@ -296,4 +296,55 @@ pub struct CleanArgs {
     /// Clean even if a runner is currently executing a job (use with caution)
     #[arg(long)]
     pub force: bool,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_install_aliases_and_flags() {
+        let cli = Cli::try_parse_from([
+            "rakku",
+            "setup",
+            "--provider",
+            "gitea",
+            "--url",
+            "https://gitea.example.com",
+            "--token",
+            "tok",
+            "--env",
+            "FOO=bar",
+            "--non-interactive",
+        ])
+        .unwrap();
+        match cli.command {
+            Commands::Install(args) => {
+                assert_eq!(args.provider, Some(ProviderArg::Gitea));
+                assert_eq!(args.url.as_deref(), Some("https://gitea.example.com"));
+                assert_eq!(args.env_vars, vec!["FOO=bar"]);
+                assert!(args.non_interactive);
+            }
+            other => panic!("expected Install, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn parses_update_and_upgrade_commands() {
+        let update = Cli::try_parse_from(["rakku", "self-update", "--check"]).unwrap();
+        assert!(matches!(
+            update.command,
+            Commands::Update(SelfUpdateArgs { check: true, .. })
+        ));
+
+        let upgrade = Cli::try_parse_from(["rakku", "upgrade", "--all", "--force"]).unwrap();
+        assert!(matches!(
+            upgrade.command,
+            Commands::Upgrade(UpdateArgs {
+                all: true,
+                force: true,
+                ..
+            })
+        ));
+    }
 }

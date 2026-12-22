@@ -1,5 +1,5 @@
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use anyhow::{anyhow, bail, Result};
 use chrono::Utc;
@@ -7,7 +7,7 @@ use dialoguer::{Confirm, Input, Password, Select};
 
 use crate::cli::InstallArgs;
 use crate::config::{self, APP_NAME};
-use crate::github::{current_runner_arch, GitHubClient, GitHubTarget};
+use crate::providers::github::{current_runner_arch, GitHubClient, GitHubTarget};
 use crate::providers::{gitea, gitlab};
 use crate::state::{ContainerRuntime, ProviderKind, RunnerRecord, RunnerScope, StateStore};
 use crate::system::{self, preflight, systemd, user};
@@ -185,11 +185,7 @@ pub fn run(args: InstallArgs) -> Result<()> {
         !args.non_interactive,
     )?;
 
-    for kv in &args.env_vars {
-        if !kv.contains('=') || kv.starts_with('=') {
-            bail!("invalid --env `{kv}`: expected `KEY=VALUE` format");
-        }
-    }
+    validate_env_vars(&args.env_vars)?;
 
     let sudo_access = args.sudo;
     let docker_access = runtime == ContainerRuntime::Docker;
@@ -207,100 +203,50 @@ pub fn run(args: InstallArgs) -> Result<()> {
 
     let installed_version = match provider {
         ProviderKind::Github => {
-            let target = gh_target.expect("GitHub target must be parsed");
-            let gh = GitHubClient::new();
-            let reg_token = match (pat.as_deref(), token) {
-                (_, Some(tok)) => tok,
-                (Some(p), None) => {
-                    println!("[2/6] Requesting GitHub runner registration token via API...");
-                    gh.create_registration_token(&target, p)?
-                }
-                (None, None) => unreachable!("auth resolution guarantees token or PAT"),
-            };
-
-            let arch = current_runner_arch()?;
-            println!("[3/6] Downloading actions/runner for linux-{arch}...");
-            let release =
-                gh.fetch_runner_release(args.runner_version.as_deref(), arch, pat.as_deref())?;
-            println!("      {} (v{})", release.asset_name, release.version);
-            gh.download_and_extract(&release, &install_dir)?;
-
-            if !args.skip_deps {
-                let deps_script = install_dir.join("bin").join("installdependencies.sh");
-                if deps_script.exists() {
-                    println!("      Installing OS dependencies via bin/installdependencies.sh...");
-                    let script_str = deps_script
-                        .to_str()
-                        .ok_or_else(|| anyhow!("dependency script path contains invalid UTF-8"))?;
-                    system::run_checked("bash", &[script_str])?;
-                }
-            }
-
-            user::chown_recursive(&install_dir, &linux_user)?;
-
-            println!("[4/6] Registering GitHub Actions runner `{name}`...");
-            let mut cfg_args = vec![
-                "--unattended".to_string(),
-                "--url".to_string(),
-                url.clone(),
-                "--token".to_string(),
-                reg_token,
-                "--name".to_string(),
-                name.clone(),
-            ];
-            if !labels.is_empty() {
-                cfg_args.push("--labels".to_string());
-                cfg_args.push(labels.join(","));
-            }
-            if let Some(group) = &args.runner_group {
-                cfg_args.push("--runnergroup".to_string());
-                cfg_args.push(group.clone());
-            }
-            if args.replace {
-                cfg_args.push("--replace".to_string());
-            }
-            if args.ephemeral {
-                cfg_args.push("--ephemeral".to_string());
-            }
-
-            let config_script = install_dir.join("config.sh");
-            let config_script_str = config_script
-                .to_str()
-                .ok_or_else(|| anyhow!("install path contains invalid UTF-8"))?;
-            system::run_as_user(&linux_user, &install_dir, config_script_str, &cfg_args)?;
-            release.version
+            let target =
+                gh_target.ok_or_else(|| anyhow!("internal error: GitHub target not parsed"))?;
+            install_github_runner(
+                &target,
+                &url,
+                &name,
+                &linux_user,
+                &install_dir,
+                &labels,
+                pat.as_deref(),
+                token,
+                args.runner_version.as_deref(),
+                args.runner_group.as_deref(),
+                args.skip_deps,
+                args.replace,
+                args.ephemeral,
+            )?
         }
         ProviderKind::Gitlab => {
             let gl_token = token.ok_or_else(|| anyhow!("GitLab runner token is required"))?;
-            println!("[2/6] Skipping API token exchange (using GitLab runner token directly)...");
-            println!("[3/6] Downloading GitLab Runner binary...");
-            let version = gitlab::download_binary(args.runner_version.as_deref(), &install_dir)?;
-            user::chown_recursive(&install_dir, &linux_user)?;
-
-            println!("[4/6] Registering GitLab Runner `{name}` with {url}...");
-            gitlab::register(
+            install_gitlab_runner(
+                &url,
+                &name,
                 &linux_user,
                 &install_dir,
-                &url,
-                &gl_token,
-                &name,
                 &labels,
+                &gl_token,
                 runtime,
+                args.runner_version.as_deref(),
                 args.executor.as_deref(),
                 &args.docker_image,
-            )?;
-            version
+            )?
         }
         ProviderKind::Gitea => {
             let gt_token = token.ok_or_else(|| anyhow!("Gitea runner token is required"))?;
-            println!("[2/6] Skipping API token exchange (using Gitea runner token directly)...");
-            println!("[3/6] Downloading Gitea act_runner binary...");
-            let version = gitea::download_binary(args.runner_version.as_deref(), &install_dir)?;
-            user::chown_recursive(&install_dir, &linux_user)?;
-
-            println!("[4/6] Registering Gitea act_runner `{name}` with {url}...");
-            gitea::register(&linux_user, &install_dir, &url, &gt_token, &name, &labels)?;
-            version
+            install_gitea_runner(
+                &url,
+                &name,
+                &linux_user,
+                &install_dir,
+                &labels,
+                &gt_token,
+                args.runner_version.as_deref(),
+            )?
         }
     };
 
@@ -567,6 +513,145 @@ fn resolve_auth(
     }
 }
 
+fn validate_env_vars(env_vars: &[String]) -> Result<()> {
+    for kv in env_vars {
+        if !kv.contains('=') || kv.starts_with('=') {
+            bail!("invalid --env `{kv}`: expected `KEY=VALUE` format");
+        }
+    }
+    Ok(())
+}
+
+#[allow(clippy::too_many_arguments)]
+fn install_github_runner(
+    target: &GitHubTarget,
+    url: &str,
+    name: &str,
+    linux_user: &str,
+    install_dir: &Path,
+    labels: &[String],
+    pat: Option<&str>,
+    token: Option<String>,
+    runner_version: Option<&str>,
+    runner_group: Option<&str>,
+    skip_deps: bool,
+    replace: bool,
+    ephemeral: bool,
+) -> Result<String> {
+    let gh = GitHubClient::new();
+    let reg_token = match (pat, token) {
+        (_, Some(tok)) => tok,
+        (Some(p), None) => {
+            println!("[2/6] Requesting GitHub runner registration token via API...");
+            gh.create_registration_token(target, p)?
+        }
+        (None, None) => bail!("either --pat or --token is required for GitHub Actions"),
+    };
+
+    let arch = current_runner_arch()?;
+    println!("[3/6] Downloading actions/runner for linux-{arch}...");
+    let release = gh.fetch_runner_release(runner_version, arch, pat)?;
+    println!("      {} (v{})", release.asset_name, release.version);
+    gh.download_and_extract(&release, install_dir)?;
+
+    if !skip_deps {
+        let deps_script = install_dir.join("bin").join("installdependencies.sh");
+        if deps_script.exists() {
+            println!("      Installing OS dependencies via bin/installdependencies.sh...");
+            let script_str = deps_script
+                .to_str()
+                .ok_or_else(|| anyhow!("dependency script path contains invalid UTF-8"))?;
+            system::run_checked("bash", &[script_str])?;
+        }
+    }
+
+    user::chown_recursive(install_dir, linux_user)?;
+
+    println!("[4/6] Registering GitHub Actions runner `{name}`...");
+    let mut cfg_args = vec![
+        "--unattended".to_string(),
+        "--url".to_string(),
+        url.to_string(),
+        "--token".to_string(),
+        reg_token,
+        "--name".to_string(),
+        name.to_string(),
+    ];
+    if !labels.is_empty() {
+        cfg_args.push("--labels".to_string());
+        cfg_args.push(labels.join(","));
+    }
+    if let Some(group) = runner_group {
+        cfg_args.push("--runnergroup".to_string());
+        cfg_args.push(group.to_string());
+    }
+    if replace {
+        cfg_args.push("--replace".to_string());
+    }
+    if ephemeral {
+        cfg_args.push("--ephemeral".to_string());
+    }
+
+    let config_script = install_dir.join("config.sh");
+    let config_script_str = config_script
+        .to_str()
+        .ok_or_else(|| anyhow!("install path contains invalid UTF-8"))?;
+    system::run_as_user(linux_user, install_dir, config_script_str, &cfg_args)?;
+    Ok(release.version)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn install_gitlab_runner(
+    url: &str,
+    name: &str,
+    linux_user: &str,
+    install_dir: &Path,
+    labels: &[String],
+    token: &str,
+    runtime: ContainerRuntime,
+    runner_version: Option<&str>,
+    executor: Option<&str>,
+    docker_image: &str,
+) -> Result<String> {
+    println!("[2/6] Skipping API token exchange (using GitLab runner token directly)...");
+    println!("[3/6] Downloading GitLab Runner binary...");
+    let version = gitlab::download_binary(runner_version, install_dir)?;
+    user::chown_recursive(install_dir, linux_user)?;
+
+    println!("[4/6] Registering GitLab Runner `{name}` with {url}...");
+    gitlab::register(
+        linux_user,
+        install_dir,
+        url,
+        token,
+        name,
+        labels,
+        runtime,
+        executor,
+        docker_image,
+    )?;
+    Ok(version)
+}
+
+fn install_gitea_runner(
+    url: &str,
+    name: &str,
+    linux_user: &str,
+    install_dir: &Path,
+    labels: &[String],
+    token: &str,
+    requested_version: Option<&str>,
+) -> Result<String> {
+    println!("[2/6] Skipping API token exchange (using Gitea runner token directly)...");
+    println!("[3/6] Downloading Gitea act_runner binary...");
+    let version = gitea::download_binary(requested_version, install_dir)?;
+    user::chown_recursive(install_dir, linux_user)?;
+
+    println!("[4/6] Registering Gitea act_runner `{name}` with {url}...");
+    gitea::register(linux_user, install_dir, url, token, name, labels)?;
+    Ok(version)
+}
+
 fn suggest_runner_name(store: &StateStore) -> String {
     let base = system::hostname();
     if store.find(&base).is_none() {
@@ -579,4 +664,46 @@ fn suggest_runner_name(store: &StateStore) -> String {
         }
     }
     format!("{base}-runner")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tempfile::tempdir;
+
+    #[test]
+    fn validates_env_var_format() {
+        assert!(validate_env_vars(&["FOO=bar".into(), "EMPTY=".into()]).is_ok());
+        assert!(validate_env_vars(&["MISSING_EQUALS".into()]).is_err());
+        assert!(validate_env_vars(&["=no_key".into()]).is_err());
+    }
+
+    #[test]
+    fn rollback_guard_cleans_up_when_armed_and_preserves_when_disarmed() {
+        let dir = tempdir().unwrap();
+        let partial = dir.path().join("partial-runner");
+        fs::create_dir_all(&partial).unwrap();
+        fs::write(partial.join("file.txt"), b"partial").unwrap();
+
+        {
+            let mut guard = RollbackGuard::new();
+            guard.track_dir(partial.clone());
+        }
+        assert!(
+            !partial.exists(),
+            "armed RollbackGuard should remove tracked directory on drop"
+        );
+
+        let kept = dir.path().join("kept-runner");
+        fs::create_dir_all(&kept).unwrap();
+        {
+            let mut guard = RollbackGuard::new();
+            guard.track_dir(kept.clone());
+            guard.disarm();
+        }
+        assert!(
+            kept.exists(),
+            "disarmed RollbackGuard should preserve tracked directory"
+        );
+    }
 }

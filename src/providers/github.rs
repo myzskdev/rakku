@@ -1,14 +1,13 @@
 use std::fs::{self, File};
-use std::io::{self, Read, Write};
 use std::path::Path;
 
 use anyhow::{anyhow, bail, Context, Result};
 use flate2::read::GzDecoder;
 use serde::Deserialize;
-use sha2::{Digest, Sha256};
 use tar::Archive;
 
-use crate::config::{ACTIONS_RUNNER_REPO, APP_NAME, GITHUB_API_BASE};
+use crate::config::{ACTIONS_RUNNER_REPO, GITHUB_API_BASE};
+use crate::providers::{extract_sha256_from_release_body, http_agent, stream_response_to_file};
 use crate::state::RunnerScope;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -159,10 +158,9 @@ pub struct GitHubClient {
 
 impl GitHubClient {
     pub fn new() -> Self {
-        let agent = ureq::AgentBuilder::new()
-            .user_agent(&format!("{APP_NAME}/{}", env!("CARGO_PKG_VERSION")))
-            .build();
-        Self { agent }
+        Self {
+            agent: http_agent(),
+        }
     }
 
     /// Mint a short-lived registration token using a GitHub PAT.
@@ -270,59 +268,18 @@ impl GitHubClient {
 
     /// Download the runner tarball to `archive_path` and verify its SHA-256 checksum (when available).
     pub fn download_tarball(&self, release: &RunnerReleaseInfo, archive_path: &Path) -> Result<()> {
-        if let Some(parent) = archive_path.parent() {
-            fs::create_dir_all(parent)
-                .with_context(|| format!("failed to create directory {}", parent.display()))?;
-        }
-
         let resp = self
             .agent
             .get(&release.download_url)
             .call()
             .map_err(|e| map_ureq_error(e, &release.download_url))?;
 
-        let total_bytes = resp
-            .header("Content-Length")
-            .and_then(|v| v.parse::<u64>().ok());
-        let mut reader = resp.into_reader();
-        let mut out = File::create(archive_path)
-            .with_context(|| format!("failed to create {}", archive_path.display()))?;
-
-        let mut hasher = Sha256::new();
-        let mut buf = [0u8; 64 * 1024];
-        let mut downloaded: u64 = 0;
-        let mut last_print = std::time::Instant::now();
-        loop {
-            let n = reader.read(&mut buf)?;
-            if n == 0 {
-                break;
-            }
-            out.write_all(&buf[..n])?;
-            hasher.update(&buf[..n]);
-            downloaded += n as u64;
-            if last_print.elapsed() >= std::time::Duration::from_millis(200) {
-                print_download_progress(downloaded, total_bytes);
-                last_print = std::time::Instant::now();
-            }
-        }
-        print_download_progress(downloaded, total_bytes);
-        println!();
-        out.flush()?;
-        drop(out);
-
-        let actual_sha = format!("{:x}", hasher.finalize());
-        if let Some(expected) = &release.expected_sha256 {
-            if !actual_sha.eq_ignore_ascii_case(expected) {
-                let _ = fs::remove_file(archive_path);
-                bail!(
-                    "SHA-256 mismatch for {}: expected {}, got {}",
-                    release.asset_name,
-                    expected,
-                    actual_sha
-                );
-            }
-        }
-        Ok(())
+        stream_response_to_file(
+            resp,
+            archive_path,
+            release.expected_sha256.as_deref(),
+            &release.asset_name,
+        )
     }
 
     /// Extract a previously downloaded `.tar.gz` runner archive into `dest_dir`.
@@ -430,24 +387,6 @@ pub fn current_runner_arch() -> Result<&'static str> {
     }
 }
 
-/// Parse SHA-256 checksum for a given asset filename from GitHub release notes.
-/// GitHub release bodies typically contain lines like:
-/// `<!-- BEGIN SHA linux-x64 -->abc123...<!-- END SHA linux-x64 -->`
-/// or `<64-hex-chars>  actions-runner-linux-x64-2.323.0.tar.gz`.
-pub fn extract_sha256_from_release_body(body: &str, asset_name: &str) -> Option<String> {
-    for line in body.lines() {
-        if line.contains(asset_name) {
-            for token in line.split_whitespace() {
-                let cleaned = token.trim_matches(|c: char| !c.is_ascii_hexdigit());
-                if cleaned.len() == 64 && cleaned.chars().all(|c| c.is_ascii_hexdigit()) {
-                    return Some(cleaned.to_lowercase());
-                }
-            }
-        }
-    }
-    None
-}
-
 #[derive(Debug, Deserialize)]
 struct GitHubErrorBody {
     message: Option<String>,
@@ -487,25 +426,6 @@ pub fn map_ureq_error(err: ureq::Error, url: &str) -> anyhow::Error {
         ),
     }
 }
-
-/// Print a lightweight inline download progress line (`\r`) without extra dependencies.
-pub fn print_download_progress(downloaded: u64, total: Option<u64>) {
-    let dl_mb = downloaded as f64 / (1024.0 * 1024.0);
-    match total {
-        Some(t) if t > 0 => {
-            let total_mb = t as f64 / (1024.0 * 1024.0);
-            let pct = ((downloaded as f64 / t as f64) * 100.0).min(100.0);
-            print!("\r      Progress: {dl_mb:.1} / {total_mb:.1} MiB ({pct:.0}%)   ");
-        }
-        _ => {
-            print!("\r      Progress: {dl_mb:.1} MiB   ");
-        }
-    }
-    let _ = io::stdout().flush();
-}
-
-#[allow(dead_code)]
-fn _assert_io_import(_: io::Error) {}
 
 #[cfg(test)]
 mod tests {
@@ -551,15 +471,5 @@ mod tests {
         assert!(GitHubTarget::parse("github.com/foo/bar").is_err());
         assert!(GitHubTarget::parse("https://github.com/").is_err());
         assert!(GitHubTarget::parse("https://github.com/a/b/c").is_err());
-    }
-
-    #[test]
-    fn extracts_sha256_from_release_notes() {
-        let sha = "a".repeat(64);
-        let body = format!("## Checksums\n`{sha}`  actions-runner-linux-x64-2.323.0.tar.gz\n");
-        assert_eq!(
-            extract_sha256_from_release_body(&body, "actions-runner-linux-x64-2.323.0.tar.gz"),
-            Some(sha)
-        );
     }
 }
